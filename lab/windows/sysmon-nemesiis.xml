@@ -1,0 +1,24 @@
+<!--
+  Minimal Sysmon configuration for the NemesIIS lab.
+  Logs every process creation (Event 1) and the server-side script and
+  command-output files the rules look for (Event 11). In production, merge
+  these FileCreate includes into your existing Sysmon configuration instead.
+-->
+<Sysmon schemaversion="4.90">
+  <HashAlgorithms>sha256</HashAlgorithms>
+  <EventFiltering>
+    <RuleGroup name="" groupRelation="or">
+      <ProcessCreate onmatch="exclude" />
+    </RuleGroup>
+    <RuleGroup name="" groupRelation="or">
+      <FileCreate onmatch="include">
+        <TargetFilename condition="end with">.aspx</TargetFilename>
+        <TargetFilename condition="end with">.ashx</TargetFilename>
+        <TargetFilename condition="end with">.asmx</TargetFilename>
+        <TargetFilename condition="end with">.asp</TargetFilename>
+        <TargetFilename condition="end with">.cshtml</TargetFilename>
+        <TargetFilename condition="begin with">C:\Windows\Temp\o_</TargetFilename>
+      </FileCreate>
+    </RuleGroup>
+  </EventFiltering>
+</Sysmon>

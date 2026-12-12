@@ -1,0 +1,120 @@
+NemesIIS (CVE-2026-142748) Wazuh ruleset - recorded results, 2026-12-11
+
+Manager:  Wazuh 4.14.11 all-in-one, Ubuntu 24.04, m7i-flex.large (AWS eu-north-1)
+Endpoint: Windows Server 2022 with the Dec 9 2026 updates, IIS 10 + ASP.NET 4.8,
+          Sysmon 15.3, Wazuh agent 4.14.11, Microsoft Defender on (defaults)
+
+== 1. Clean-room reproduction (what another user gets)
+
+A fresh copy of the repository (no .git, no local state) on a brand-new stack,
+running the docs/LAB.md commands in order with no pauses or manual fixes.
+
+  lab.sh up        3.5 min   lab.sh wait      7 min    lab.sh password  ok
+  lab.sh rules     ok        lab.sh replay    32/32    lab.sh endpoint  ok
+  lab.sh emulate   ok        lab.sh alerts    run immediately after emulate
+
+Two clean-room runs were needed. Run 1 showed that emulation could start before
+the restarted agent was reading logs, losing the live IIS lines. Run 2 showed
+that a fresh agent has never been started (no ossec.log). setup-endpoint.ps1 now
+creates the IIS log first and waits for the agent to connect. Run 2 was then
+completed with that fix on the same never-started endpoint.
+
+-- Logtest suite on the clean-room manager (lab.sh replay):
+PASS IIS: WinSxS aspnet_webadmin traversal: rule=(114271, 12) expected=(114271, 12)
+PASS IIS: WinSxS traversal answered 200: rule=(114271, 12) expected=(114271, 12)
+PASS IIS: .NET code fragments in path: rule=(114272, 12) expected=(114272, 12)
+PASS IIS: cookieless token with raw typographic quote: rule=(114273, 10) expected=(114273, 10)
+PASS IIS: cookieless token with percent-encoded line separator: rule=(114273, 10) expected=(114273, 10)
+PASS IIS: scanner probe: rule=(114274, 10) expected=(114274, 10)
+PASS IIS: output read-back alone: rule=(114276, 8) expected=(114276, 8)
+PASS IIS negative: normal page: rule=(31108, 0) expected=None
+PASS IIS negative: legitimate cookieless session: rule=(31108, 0) expected=None
+PASS IIS negative: login redirect with query: rule=(31108, 0) expected=None
+PASS IIS negative: ordinary text file: rule=(31108, 0) expected=None
+PASS Sysmon 1: w3wp -> cmd with NEMESIIS marker: rule=(114281, 15) expected=(114281, 15)
+PASS Sysmon 1: w3wp -> cmd redirecting to o_xxxxxx.txt: rule=(114281, 15) expected=(114281, 15)
+PASS Sysmon 1: w3wp -> whoami.exe directly: rule=(114280, 12) expected=(114280, 12)
+PASS Sysmon 1: w3wp -> powershell download cradle: rule=(114286, 14) expected=(114286, 14)
+PASS Sysmon 1: w3wp -> findstr machineKey: rule=(114284, 13) expected=(114284, 13)
+PASS Sysmon 1: admin shell -> findstr machineKey: rule=(114285, 10) expected=(114285, 10)
+PASS Sysmon 1: w3wp -> vbc.exe compile: rule=(114282, 7) expected=(114282, 7)
+PASS Sysmon 1 negative: w3wp -> csc.exe normal C# compile: rule=(61603, 0) expected=None
+PASS Sysmon 1 negative: admin runs whoami from explorer: rule=(61603, 0) expected=None
+PASS Sysmon 1 negative: crypto MachineKeys folder lookup: rule=(61603, 0) expected=None
+PASS Sysmon 11: keyed _vti_ web shell: rule=(114291, 14) expected=(114291, 14)
+PASS Sysmon 11: w3wp writes .aspx under inetpub: rule=(114290, 12) expected=(114290, 12)
+PASS Sysmon 11: cmd writes o_xxxxxx.txt output file: rule=(114292, 11) expected=(114292, 11)
+PASS Sysmon 11 negative: ASP.NET compiled assembly: rule=(92217, 6) expected=None
+PASS Sysmon 11 negative: Web Deploy publishes a page: rule=(61613, 0) expected=None
+PASS Correlation: exploit request then read-back, same source: rule=(114277, 14) expected=(114277, 14)
+PASS Correlation negative: read-back from a different source: rule=(114276, 8) expected=(114276, 8)
+PASS Correlation: exploit request then w3wp spawns whoami: rule=(114295, 15) expected=(114295, 15)
+PASS Correlation: w3wp spawns whoami, then the exploit request arrives: rule=(114296, 15) expected=(114296, 15)
+PASS Correlation: no double escalation after 114296 (process, request, read-back): rule=(114276, 8) expected=(114276, 8)
+PASS Correlation: exploit request then w3wp download cradle: rule=(114295, 15) expected=(114295, 15)
+32/32 passed
+
+-- Same suite with Docker only (tests/docker-replay.sh, wazuh/wazuh-manager:4.14.11): 32/32 passed
+
+-- Live alerts, clean-room run 2, from 2026-12-11T19:03:00 UTC:
+114271 L12  x1   NemesIIS exploit request: web path reaches WinSxS aspnet_webadmin from 203.0.113.7  [C:\nemesiis-lab\replay\iis-replay.log]
+114272 L12  x1   NemesIIS exploit request: .NET code fragments in the URL path from 203.0.113.7  [C:\nemesiis-lab\replay\iis-replay.log]
+114273 L10  x2   NemesIIS exploit request: cookieless token with typographic quotes or line separators from  [C:\nemesiis-lab\replay\iis-replay.log]
+114274 L10  x1   NemesIIS scanner probe from ::1  [C:\inetpub\logs\LogFiles\W3SVC1\u_ex261211.log]
+114276 L8   x1   NemesIIS command-output read-back pattern (o_xxxxxx.txt) from ::1  [C:\inetpub\logs\LogFiles\W3SVC1\u_ex261211.log]
+114277 L14  x1   NemesIIS exploitation: 203.0.113.7 sent an exploit request then read back command output  [C:\nemesiis-lab\replay\iis-replay.log]
+114281 L15  x1   NemesIIS post-exploitation command markers in C:\\Windows\\System32\\cmd.exe  [EventChannel]
+114291 L14  x1   NemesIIS web shell name created: C:\\inetpub\\wwwroot\\aspnet_client\\_vti_1ab2c3.aspx  [EventChannel]
+114292 L11  x1   NemesIIS command-output file created: C:\\Windows\\Temp\\o_lab001.txt  [EventChannel]
+114295 L15  x1   NemesIIS exploitation: exploit request seen, then w3wp.exe started C:\\Windows\\System32\\  [EventChannel]
+114295 L15  x1   NemesIIS exploitation: exploit request seen, then w3wp.exe started C:\\Windows\\System32\\  [EventChannel]
+10 distinct NemesIIS rule IDs fired
+
+-- Stock Windows Defender rule, same run:
+62123 L12  Windows Defender: Antimalware platform detected Severe potentially unwanted software
+           threat: Trojan:Win32/HijackIISServer.A (the emulator's download cradle, blocked at
+           process creation, so Sysmon logged no Event 1 and 114286 had nothing to match)
+
+-- Live negative controls: normal requests to / and /iisstart.htm, and the first-request
+   C# compile of emulate.aspx (w3wp.exe -> csc.exe), raised no NemesIIS alert.
+
+== 2. Live coverage across all runs
+
+15 of 17 rules fired from real endpoint events:
+  114271-114274, 114276, 114277, 114280, 114281, 114284, 114286, 114290, 114291,
+  114292, 114295, 114296 (114296 in clean-room run 1, where the process events arrived
+  first; 114290 in clean-room run 3, from setup's PowerShell copying emulate.aspx into
+  the web root after the agent had connected).
+Covered by logtest only:
+  114282 vbc.exe compile: the lab site is C#.
+  114285 machineKey search from a non-w3wp parent: needs an admin shell.
+
+-- Clean-room run 3, 2026-12-12 (fresh stack, current repo, no manual steps):
+   up 9 min, wait 1 min, replay 32/32, endpoint ok (agent connected), emulate ok.
+   11 NemesIIS rule IDs fired: 114271-114274, 114276, 114277, 114281, 114290,
+   114291, 114292, 114295 (x2).
+
+== 3. Development runs on the first lab stack (history)
+
+These runs found and fixed the issues described in docs/LAB.md (sections 4.2-4.4).
+
+-- First run, 17:52 UTC (first rule version; host steps ran before the replay).
+   Fired: 114271, 114272, 114273, 114277, 114280, 114281, 114284, 114286, 114291.
+   It showed that Sysmon path values keep doubled backslashes (C:\\Windows\\Temp), so
+   multi-segment path patterns now match two backslashes per separator;
+   114292 then fired.
+   It also showed the process events reaching the manager before the replayed requests,
+   which led to the reverse-order correlation 114296.
+
+-- Final development run, 18:03:44 UTC (replay before host steps):
+114271 L12  NemesIIS exploit request: web path reaches WinSxS aspnet_webadmin from 203.0.113.7  [C:\nemesiis-lab\replay\iis-replay.log]
+114272 L12  NemesIIS exploit request: .NET code fragments in the URL path from 203.0.113.7  [C:\nemesiis-lab\replay\iis-replay.log]
+114273 L10  NemesIIS exploit request: cookieless token with typographic quotes or line separators (x2)  [C:\nemesiis-lab\replay\iis-replay.log]
+114274 L10  NemesIIS scanner probe from ::1  [C:\inetpub\logs\LogFiles\W3SVC1\u_ex261211.log]
+114276 L8   NemesIIS command-output read-back pattern (o_xxxxxx.txt) from ::1  [C:\inetpub\logs\LogFiles\W3SVC1\u_ex261211.log]
+114277 L14  NemesIIS exploitation: 203.0.113.7 sent an exploit request then read back command output  [C:\nemesiis-lab\replay\iis-replay.log]
+114281 L15  NemesIIS post-exploitation command markers in C:\\Windows\\System32\\cmd.exe  [EventChannel]
+114291 L14  NemesIIS web shell name created: C:\\inetpub\\wwwroot\\aspnet_client\\_vti_1ab2c3.aspx  [EventChannel]
+114292 L11  NemesIIS command-output file created: C:\\Windows\\Temp\\o_lab001.txt  [EventChannel]
+114295 L15  NemesIIS exploitation: exploit request seen, then w3wp.exe started ... (x2: whoami.exe, findstr.exe)  [EventChannel]
+62123  L12  Windows Defender: detected Trojan:Win32/HijackIISServer.A (stock rule)

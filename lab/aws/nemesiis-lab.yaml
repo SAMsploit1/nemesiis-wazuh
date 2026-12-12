@@ -1,0 +1,161 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  NemesIIS (CVE-2026-142748) Wazuh detection lab. One Wazuh all-in-one manager
+  (Ubuntu 24.04) and one Windows Server 2022 IIS endpoint with Sysmon and the
+  Wazuh agent, in an isolated VPC. No SSH or RDP: administer both through
+  AWS Systems Manager. Delete the stack when done.
+
+Parameters:
+  AllowedCidr:
+    Type: String
+    Description: Your public IP as a /32. Only this address reaches the Wazuh dashboard.
+    AllowedPattern: ^\d{1,3}(\.\d{1,3}){3}/32$
+  WazuhVersion:
+    Type: String
+    Default: 4.14.11
+    Description: Agent package version. Must not be newer than the manager.
+  InstanceType:
+    Type: String
+    Default: m7i-flex.large
+    Description: m7i-flex.large is eligible on the AWS Free plan.
+  UbuntuAmi:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
+  WindowsAmi:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-windows-latest/Windows_Server-2022-English-Full-Base
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.42.0.0/24
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags: [{ Key: Name, Value: nemesiis-lab }]
+
+  Igw:
+    Type: AWS::EC2::InternetGateway
+  IgwAttach:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: { VpcId: !Ref Vpc, InternetGatewayId: !Ref Igw }
+
+  Subnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.42.0.0/26
+      MapPublicIpOnLaunch: true
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Tags: [{ Key: Name, Value: nemesiis-lab }]
+
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties: { VpcId: !Ref Vpc }
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: IgwAttach
+    Properties:
+      RouteTableId: !Ref RouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref Igw
+  SubnetRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref Subnet, RouteTableId: !Ref RouteTable }
+
+  EndpointSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: NemesIIS lab IIS endpoint. No inbound access.
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: nemesiis-lab-endpoint }]
+
+  ManagerSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: NemesIIS lab Wazuh manager
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: !Ref AllowedCidr, Description: Wazuh dashboard }
+        - { IpProtocol: tcp, FromPort: 1514, ToPort: 1515, SourceSecurityGroupId: !Ref EndpointSg, Description: Agent events and enrollment }
+      Tags: [{ Key: Name, Value: nemesiis-lab-manager }]
+
+  SsmRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+  SsmProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: { Roles: [!Ref SsmRole] }
+
+  Manager:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref UbuntuAmi
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref Subnet
+      SecurityGroupIds: [!Ref ManagerSg]
+      IamInstanceProfile: !Ref SsmProfile
+      MetadataOptions: { HttpTokens: required }
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs: { VolumeSize: 40, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }
+      Tags: [{ Key: Name, Value: nemesiis-lab-manager }]
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          # Wazuh all-in-one: indexer, manager and dashboard on one host.
+          set -euxo pipefail
+          exec > /var/log/nemesiis-lab-setup.log 2>&1
+          cd /root
+          curl -sSfO https://packages.wazuh.com/4.14/wazuh-install.sh
+          bash wazuh-install.sh -a -i
+          touch /root/wazuh-ready
+
+  Endpoint:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref WindowsAmi
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref Subnet
+      SecurityGroupIds: [!Ref EndpointSg]
+      IamInstanceProfile: !Ref SsmProfile
+      MetadataOptions: { HttpTokens: required }
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs: { VolumeSize: 40, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }
+      Tags: [{ Key: Name, Value: nemesiis-lab-endpoint }]
+      UserData:
+        Fn::Base64: !Sub |
+          <powershell>
+          # IIS with ASP.NET 4.8, Sysmon and the Wazuh agent. Lab content
+          # (Sysmon config, agent log sources, emulation page) is applied
+          # afterwards by lab/windows/setup-endpoint.ps1 so each step is visible.
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          Start-Transcript -Path C:\nemesiis-lab-setup.log
+          New-Item -ItemType Directory -Force C:\nemesiis-lab | Out-Null
+          Install-WindowsFeature Web-Server, Web-Asp-Net45, Web-Http-Logging
+          Invoke-WebRequest https://download.sysinternals.com/files/Sysmon.zip -OutFile C:\nemesiis-lab\Sysmon.zip
+          Expand-Archive C:\nemesiis-lab\Sysmon.zip -DestinationPath C:\nemesiis-lab\sysmon -Force
+          $msi = "C:\nemesiis-lab\wazuh-agent.msi"
+          Invoke-WebRequest "https://packages.wazuh.com/4.x/windows/wazuh-agent-${WazuhVersion}-1.msi" -OutFile $msi
+          Start-Process msiexec.exe -Wait -ArgumentList "/i $msi /q WAZUH_MANAGER=${Manager.PrivateIp} WAZUH_AGENT_NAME=iis-lab01"
+          New-Item -ItemType File C:\nemesiis-lab\base-ready | Out-Null
+          Stop-Transcript
+          </powershell>
+
+Outputs:
+  ManagerId:
+    Value: !Ref Manager
+  EndpointId:
+    Value: !Ref Endpoint
+  DashboardUrl:
+    Value: !Sub https://${Manager.PublicIp}

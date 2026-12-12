@@ -1,0 +1,249 @@
+<!--
+  NemesIIS (CVE-2026-142748) detection rules for Wazuh 4.x
+  Pre-authentication RCE in ASP.NET on .NET Framework under IIS.
+
+  Rule IDs: 114270-114299
+  Layers:
+    1. IIS W3C access log  (stock decoder web-accesslog-iis-default, parent rule 31100)
+    2. Sysmon Event 1      (process creation, parent rule 61603)
+    3. Sysmon Event 11     (file creation, parent rule 61613)
+    4. Correlation         (if_matched_group look-back)
+
+  Ordering note: under 31100, stock rule 31108 ("simple request", level 0)
+  claims every 2xx/3xx request before other children are tried, because IIS
+  URLs never contain "?". Like the stock web rules, the request-layer rules
+  therefore hang off both 31100 and 31108, so they also see exploit requests
+  that the server answered with 200. Check placement with wazuh-logtest -v.
+
+  Windows paths: the EventChannel decoder keeps JSON escaping, so a live
+  value reads C:\\Windows\\Temp. Like the stock Sysmon rules, the patterns
+  below use \\\\ (two literal backslashes) between path segments.
+-->
+
+<group name="nemesiis,web,accesslog,">
+
+  <!-- Layer 1: IIS access log. IIS logs the decoded path, with spaces as "+". -->
+
+  <rule id="114271" level="12">
+    <if_sid>31100, 31108</if_sid>
+    <url type="pcre2">(?i)WinSxS/[^ ]*aspnet_webadmin</url>
+    <description>NemesIIS exploit request: web path reaches WinSxS aspnet_webadmin from $(srcip)</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>nemesiis_exploit_request,attack,</group>
+  </rule>
+
+  <rule id="114272" level="12">
+    <if_sid>31100, 31108</if_sid>
+    <url type="pcre2">(?i)(?:Shared\+Sub\+New|HttpContext\.Current|#Const\+|#End\+?If|Sub\+R\(|s_autogenKeys|GetField\()</url>
+    <description>NemesIIS exploit request: .NET code fragments in the URL path from $(srcip)</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>nemesiis_exploit_request,attack,</group>
+  </rule>
+
+  <rule id="114273" level="10">
+    <if_sid>31100, 31108</if_sid>
+    <url type="pcre2">(?i)(?:^/:(?:\xE2\x80\x9D|%E2%80%9D|")|/\([A-Z]\([^)/ ]*\)\)).*(?:\xE2\x80[\x9C\x9D\xA8]|%E2%80%(?:9C|9D|A8)|%u20(?:1C|1D|28)|\xEF\xBC\x82)</url>
+    <description>NemesIIS exploit request: cookieless token with typographic quotes or line separators from $(srcip)</description>
+    <mitre>
+      <id>T1190</id>
+      <id>T1027</id>
+    </mitre>
+    <group>nemesiis_exploit_request,attack,</group>
+  </rule>
+
+  <rule id="114274" level="10">
+    <if_sid>31100, 31108</if_sid>
+    <url type="pcre2">(?i)(?:nemesiis-probe\.aspx|NonexistantProbe\.aspx\.js|iisstart\.htm\.js|NEMESIIS)</url>
+    <description>NemesIIS scanner probe from $(srcip)</description>
+    <mitre>
+      <id>T1595.002</id>
+    </mitre>
+    <group>nemesiis_probe,attack,</group>
+  </rule>
+
+  <rule id="114276" level="8">
+    <if_sid>31100, 31108</if_sid>
+    <url type="pcre2">(?i)/o_[a-z0-9]{6}\.txt(?: |$)</url>
+    <description>NemesIIS command-output read-back pattern (o_xxxxxx.txt) from $(srcip)</description>
+    <mitre>
+      <id>T1505.003</id>
+    </mitre>
+    <group>nemesiis_readback,</group>
+  </rule>
+
+
+</group>
+
+<group name="nemesiis,windows,sysmon,">
+
+  <!-- Layer 2: Sysmon Event 1, process creation. -->
+
+  <rule id="114281" level="15">
+    <if_sid>61603</if_sid>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)(?:NEMESIIS-(?:RCE|CMD-BEGIN|CMD-END)|__NEM_|\\\\Windows\\\\TEMP\\\\o_[a-z0-9]{6}\.txt)</field>
+    <description>NemesIIS post-exploitation command markers in $(win.eventdata.image)</description>
+    <mitre>
+      <id>T1505.003</id>
+      <id>T1059.003</id>
+    </mitre>
+    <group>nemesiis_host,attack,</group>
+  </rule>
+
+  <rule id="114286" level="14">
+    <if_sid>61603</if_sid>
+    <field name="win.eventdata.parentImage" type="pcre2">(?i)\\\\w3wp\.exe$</field>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)(?:DownloadFile|DownloadString|Invoke-WebRequest|\biwr\b|Start-BitsTransfer|certutil[^ ]*\s.*-urlcache|bitsadmin[^ ]*\s.*/transfer)</field>
+    <description>IIS worker process launched a download cradle: $(win.eventdata.commandLine)</description>
+    <mitre>
+      <id>T1105</id>
+      <id>T1505.003</id>
+    </mitre>
+    <group>nemesiis_host,iis_child_process,attack,</group>
+  </rule>
+
+  <rule id="114284" level="13">
+    <if_sid>61603</if_sid>
+    <field name="win.eventdata.parentImage" type="pcre2">(?i)\\\\w3wp\.exe$</field>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)(?:machineKey|validationKey|decryptionKey|AutoGenKey)</field>
+    <field name="win.eventdata.commandLine" type="pcre2" negate="yes">(?i)Crypto\\\\(?:RSA|DSS)\\\\MachineKeys</field>
+    <description>IIS worker process searched for the ASP.NET machineKey: $(win.eventdata.commandLine)</description>
+    <mitre>
+      <id>T1552.001</id>
+    </mitre>
+    <group>nemesiis_host,iis_child_process,attack,</group>
+  </rule>
+
+  <rule id="114280" level="12">
+    <if_sid>61603</if_sid>
+    <field name="win.eventdata.parentImage" type="pcre2">(?i)\\\\w3wp\.exe$</field>
+    <field name="win.eventdata.image" type="pcre2">(?i)\\\\(?:cmd|powershell|pwsh|whoami|hostname|ipconfig|net1?|tasklist|netstat|route|systeminfo|nltest|quser|certutil|bitsadmin|rundll32|regsvr32|mshta|wscript|cscript|findstr|reg|schtasks|sc)\.exe$</field>
+    <description>IIS worker process (w3wp.exe) spawned $(win.eventdata.image)</description>
+    <mitre>
+      <id>T1505.003</id>
+      <id>T1059</id>
+    </mitre>
+    <group>nemesiis_host,iis_child_process,attack,</group>
+  </rule>
+
+  <rule id="114285" level="10">
+    <if_sid>61603</if_sid>
+    <field name="win.eventdata.image" type="pcre2">(?i)\\\\(?:findstr|find|appcmd|aspnet_regiis|reg|powershell|pwsh)\.exe$</field>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)(?:machineKey|validationKey|decryptionKey|AutoGenKey)</field>
+    <field name="win.eventdata.commandLine" type="pcre2" negate="yes">(?i)Crypto\\\\(?:RSA|DSS)\\\\MachineKeys</field>
+    <description>ASP.NET machineKey lookup by $(win.eventdata.image): $(win.eventdata.commandLine)</description>
+    <mitre>
+      <id>T1552.001</id>
+    </mitre>
+    <group>nemesiis_host,</group>
+  </rule>
+
+  <rule id="114282" level="7">
+    <if_sid>61603</if_sid>
+    <field name="win.eventdata.parentImage" type="pcre2">(?i)\\\\w3wp\.exe$</field>
+    <field name="win.eventdata.image" type="pcre2">(?i)\\\\vbc\.exe$</field>
+    <description>IIS worker process compiled VB.NET source with vbc.exe (review on C#-only sites)</description>
+    <mitre>
+      <id>T1505.003</id>
+    </mitre>
+    <group>nemesiis_host,</group>
+  </rule>
+
+
+  <!-- Layer 3: Sysmon Event 11, file creation. -->
+
+  <rule id="114291" level="14">
+    <if_sid>61613</if_sid>
+    <field name="win.eventdata.targetFilename" type="pcre2">(?i)\\\\(?:_vti_[0-9a-f]{6}|nms_k7p|resp1a2b3)\.aspx$</field>
+    <description>NemesIIS web shell name created: $(win.eventdata.targetFilename)</description>
+    <mitre>
+      <id>T1505.003</id>
+    </mitre>
+    <group>nemesiis_host,attack,</group>
+  </rule>
+
+  <rule id="114290" level="12">
+    <if_sid>61613</if_sid>
+    <field name="win.eventdata.image" type="pcre2">(?i)\\\\(?:w3wp|cmd|powershell)\.exe$</field>
+    <field name="win.eventdata.targetFilename" type="pcre2">(?i)\\\\(?:inetpub|aspnet_client|App_Start|system_web)\\\\.*\.(?:aspx|ashx|asmx|asp|cshtml)$</field>
+    <field name="win.eventdata.targetFilename" type="pcre2" negate="yes">(?i)Temporary ASP\.NET Files</field>
+    <description>Server-side script written to a web folder by $(win.eventdata.image): $(win.eventdata.targetFilename)</description>
+    <mitre>
+      <id>T1505.003</id>
+    </mitre>
+    <group>nemesiis_host,attack,</group>
+  </rule>
+
+  <rule id="114292" level="11">
+    <if_sid>61613</if_sid>
+    <field name="win.eventdata.targetFilename" type="pcre2">(?i)\\\\Windows\\\\Temp\\\\o_[a-z0-9]{6}\.txt$</field>
+    <description>NemesIIS command-output file created: $(win.eventdata.targetFilename)</description>
+    <mitre>
+      <id>T1059.003</id>
+    </mitre>
+    <group>nemesiis_host,</group>
+  </rule>
+
+</group>
+
+<!--
+  Layer 4: correlation. Three Wazuh behaviours shape this block (see
+  src/analysisd/rules_list.c OS_MarkGroup and eventinfo.c Search_LastGroups):
+
+  - Load order: if_matched_group only remembers events for rules that were
+    already loaded when the correlation rule was parsed, so this block comes
+    after every rule it looks back on.
+  - Scope: look-back is per agent unless a rule sets <global_frequency/>. The
+    IIS log and the Sysmon events of one server come from the same agent.
+  - No double escalation: an earlier event that already fired a correlation
+    of the same or higher level is not reused. Once 114296 has fired on a
+    request, a later read-back stays at 114276; the request already has a
+    level-15 alert.
+-->
+<group name="nemesiis,correlation,">
+
+  <!-- Layer 4b: exploit request and w3wp.exe child process within 5 minutes.
+       The agent streams EventChannel at once but polls files, and IIS buffers
+       W3C logs for up to a minute, so either side can reach the manager
+       first. 114295 fires when the process event arrives second, 114296
+       when the request arrives second. -->
+  <rule id="114295" level="15" timeframe="300">
+    <if_sid>114280, 114284, 114286</if_sid>
+    <if_matched_group>nemesiis_exploit_request</if_matched_group>
+    <description>NemesIIS exploitation: exploit request seen, then w3wp.exe started $(win.eventdata.image)</description>
+    <mitre>
+      <id>T1190</id>
+      <id>T1505.003</id>
+    </mitre>
+    <group>nemesiis_correlation,attack,</group>
+  </rule>
+
+  <!-- Layer 4b, request arriving second. -->
+  <rule id="114296" level="15" timeframe="300">
+    <if_sid>114271, 114272, 114273</if_sid>
+    <if_matched_group>iis_child_process</if_matched_group>
+    <description>NemesIIS exploitation: w3wp.exe started a process and an exploit request from $(srcip) arrived</description>
+    <mitre>
+      <id>T1190</id>
+      <id>T1505.003</id>
+    </mitre>
+    <group>nemesiis_correlation,attack,</group>
+  </rule>
+
+  <!-- Layer 4a: exploit request followed by output read-back from the same source. -->
+  <rule id="114277" level="14" timeframe="300">
+    <if_sid>114276</if_sid>
+    <if_matched_group>nemesiis_exploit_request</if_matched_group>
+    <same_srcip />
+    <description>NemesIIS exploitation: $(srcip) sent an exploit request then read back command output</description>
+    <mitre>
+      <id>T1190</id>
+      <id>T1505.003</id>
+    </mitre>
+    <group>nemesiis_correlation,attack,</group>
+  </rule>
+
+</group>
