@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# Drive the NemesIIS lab stack through AWS Systems Manager (no SSH or RDP).
+# One-command version of the NemesIIS lab on AWS, driven through Systems Manager
+# (no SSH or RDP). It runs the same scripts and commands docs/LAB.md gives for
+# any Wazuh manager and Windows machine, so a run here tests that path too.
 #
 #   lab/aws/lab.sh up <your-ip>/32  create the stack
-#   lab/aws/lab.sh wait             wait for Wazuh and the endpoint base install
+#   lab/aws/lab.sh wait             wait for the Wazuh install and both instances
 #   lab/aws/lab.sh password         print the dashboard URL and admin password
 #   lab/aws/lab.sh rules            install the NemesIIS rules on the manager
 #   lab/aws/lab.sh replay           run the logtest suite on the manager
-#   lab/aws/lab.sh endpoint         configure Sysmon, agent log sources, emulator
+#   lab/aws/lab.sh endpoint         IIS, Sysmon, Wazuh agent, log sources, emulator
 #   lab/aws/lab.sh emulate          generate NemesIIS-shaped telemetry
-#   lab/aws/lab.sh alerts [since]   list NemesIIS alerts, optionally from a UTC time (2026-12-11T18:00)
+#   lab/aws/lab.sh alerts [minutes] list NemesIIS alerts from the last 30 (or N) minutes
 #   lab/aws/lab.sh down             delete the stack and everything in it
 #
 # Uses the current AWS credentials; set AWS_PROFILE / AWS_REGION as needed.
@@ -16,6 +18,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 STACK=${STACK:-nemesiis-lab}
 export AWS_REGION=${AWS_REGION:-eu-north-1}
+WAZUH_VERSION=${WAZUH_VERSION:-4.14.11}   # agent version; must not be newer than the manager
 
 output() {
   aws cloudformation describe-stacks --stack-name "$STACK" \
@@ -59,7 +62,7 @@ case ${1:-} in
                  --query 'length(InstanceInformationList)' --output text)" = 1 ]; do sleep 15; done
     done
     run "$M" linux 'until [ -f /root/wazuh-ready ]; do sleep 20; done; /var/ossec/bin/wazuh-control info | head -3'
-    run "$E" windows 'while (-not (Test-Path C:\nemesiis-lab\base-ready)) { Start-Sleep 20 }; "endpoint base install done"' ;;
+    run "$E" windows '"endpoint reachable: " + (Get-CimInstance Win32_OperatingSystem).Caption' ;;
   password)
     echo "Dashboard: $(output DashboardUrl)   user: admin"
     run "$(output ManagerId)" linux "tar -O -xf /root/wazuh-install-files.tar wazuh-install-files/wazuh-passwords.txt | grep -A1 \"'admin'\" | sed -n \"s/.*indexer_password: //p\" | tr -d \"'\"" ;;
@@ -73,29 +76,27 @@ $(push_linux tests/replay.py /root/nemesiis-tests/replay.py)
 /var/ossec/bin/wazuh-control info -v
 python3 -I /root/nemesiis-tests/replay.py --eventchannel-testmode" ;;
   endpoint)
+    # Copy the checkout's lab\windows and tests\fixtures to C:\nemesiis-wazuh, then
+    # run the two endpoint scripts from there, as docs/LAB.md does by hand.
+    zip=$(python3 -c '
+import base64, io, zipfile
+buf = io.BytesIO()
+with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+    for f in ["lab/windows/install-prereqs.ps1", "lab/windows/setup-endpoint.ps1",
+              "lab/windows/run-emulation.ps1", "lab/windows/emulate.aspx",
+              "lab/windows/sysmon-nemesiis.xml", "tests/fixtures/iis-replay.log"]:
+        z.write(f)
+print(base64.b64encode(buf.getvalue()).decode())')
     run "$(output EndpointId)" windows "\$ErrorActionPreference = 'Stop'
-$(push_windows lab/windows/sysmon-nemesiis.xml 'C:\nemesiis-lab\sysmon-nemesiis.xml')
-$(push_windows lab/windows/emulate.aspx 'C:\nemesiis-lab\emulate.aspx')
-$(push_windows lab/windows/setup-endpoint.ps1 'C:\nemesiis-lab\setup-endpoint.ps1')
-$(push_windows lab/windows/run-emulation.ps1 'C:\nemesiis-lab\run-emulation.ps1')
-$(push_windows tests/fixtures/iis-replay.log 'C:\nemesiis-lab\iis-replay.log')
-& C:\nemesiis-lab\setup-endpoint.ps1" ;;
+[IO.File]::WriteAllBytes('C:\nemesiis-wazuh.zip', [Convert]::FromBase64String('$zip'))
+Expand-Archive C:\nemesiis-wazuh.zip C:\nemesiis-wazuh -Force
+& C:\nemesiis-wazuh\lab\windows\install-prereqs.ps1 -Manager $(output ManagerPrivateIp) -AgentName iis-lab01 -WazuhVersion $WAZUH_VERSION
+& C:\nemesiis-wazuh\lab\windows\setup-endpoint.ps1" ;;
   emulate)
-    run "$(output EndpointId)" windows '& C:\nemesiis-lab\run-emulation.ps1' ;;
+    run "$(output EndpointId)" windows '& C:\nemesiis-wazuh\lab\windows\run-emulation.ps1' ;;
   alerts)
-    run "$(output ManagerId)" linux "python3 - '${2:-}' <<'EOF'
-import json, sys
-since = sys.argv[1]
-seen = {}
-for line in open('/var/ossec/logs/alerts/alerts.json', encoding='utf-8', errors='replace'):
-    a = json.loads(line)
-    r = a.get('rule', {})
-    if 'nemesiis' in r.get('groups', []) and a.get('timestamp', '') >= since:
-        seen.setdefault((int(r['id']), r['level'], r['description']), []).append(a.get('location', ''))
-for (rid, lvl, desc), locs in sorted(seen.items()):
-    print(f'{rid} L{lvl:<3} x{len(locs):<3} {desc[:90]}  [{locs[-1]}]')
-print(f'{len({k[0] for k in seen})} distinct NemesIIS rule IDs fired')
-EOF" ;;
+    run "$(output ManagerId)" linux "$(push_linux tests/alerts.py /root/nemesiis-tests/alerts.py)
+python3 -I /root/nemesiis-tests/alerts.py --minutes ${2:-30}" ;;
   down)
     aws cloudformation delete-stack --stack-name "$STACK"
     aws cloudformation wait stack-delete-complete --stack-name "$STACK"

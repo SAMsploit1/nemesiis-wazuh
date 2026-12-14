@@ -1,5 +1,5 @@
 # Generate NemesIIS-shaped telemetry on the lab endpoint.
-#   powershell -ExecutionPolicy Bypass -File run-emulation.ps1 -LabDir C:\nemesiis-lab
+#   powershell -ExecutionPolicy Bypass -File lab\windows\run-emulation.ps1
 # Part A sends benign requests that a scanner and an operator would leave in
 # the IIS log (probe, output read-back, normal traffic). Part B appends the
 # exploit-shaped request lines from tests/fixtures/iis-replay.log to the

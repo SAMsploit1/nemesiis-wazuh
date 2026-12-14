@@ -1,16 +1,35 @@
-# Configure the NemesIIS lab endpoint. Run as Administrator after the base
-# install (IIS, Sysmon binaries, Wazuh agent) has finished.
-#   powershell -ExecutionPolicy Bypass -File setup-endpoint.ps1 -LabDir C:\nemesiis-lab
-param([string]$LabDir = 'C:\nemesiis-lab')
+# Configure a NemesIIS lab endpoint. Run as Administrator from the repository
+# checkout, after install-prereqs.ps1 (or on a machine that already has IIS with
+# ASP.NET 4.8, Sysmon and an enrolled Wazuh agent):
+#   powershell -ExecutionPolicy Bypass -File lab\windows\setup-endpoint.ps1
+# Use a lab machine: this replaces the Sysmon configuration and adds a test page.
+# -SiteId  IIS site whose W3C log the agent reads (1 = Default Web Site)
+param(
+    [string]$LabDir = 'C:\nemesiis-lab',
+    [int]$SiteId = 1,
+    [string]$WebRoot = 'C:\inetpub\wwwroot'
+)
 $ErrorActionPreference = 'Stop'
+New-Item -ItemType Directory -Force $LabDir | Out-Null
+
+# 0. Copy the lab files from the checkout (lab\windows and tests\fixtures) to $LabDir.
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+foreach ($f in 'lab\windows\sysmon-nemesiis.xml', 'lab\windows\emulate.aspx', 'tests\fixtures\iis-replay.log') {
+    $src = Join-Path $repo $f
+    if (-not (Test-Path $src)) { throw "$f not found under $repo; run this script from the repository checkout" }
+    Copy-Item $src (Join-Path $LabDir (Split-Path $f -Leaf)) -Force
+}
 
 # 1. Sysmon with the lab configuration (process creation + web script file creation).
-$sysmon = Join-Path $LabDir 'sysmon\Sysmon64.exe'
-if (Get-Service Sysmon64 -ErrorAction SilentlyContinue) {
-    & $sysmon -c (Join-Path $LabDir 'sysmon-nemesiis.xml')
+#    Use the installed Sysmon if there is one, else the binaries install-prereqs.ps1 downloaded.
+$svc = Get-CimInstance Win32_Service -Filter "Name='Sysmon64' OR Name='Sysmon'" | Select-Object -First 1
+$cfg = Join-Path $LabDir 'sysmon-nemesiis.xml'
+if ($svc) {
+    & ($svc.PathName.Trim('"')) -c $cfg
 } else {
-    & $sysmon -accepteula -i (Join-Path $LabDir 'sysmon-nemesiis.xml')
+    & (Join-Path $LabDir 'sysmon\Sysmon64.exe') -accepteula -i $cfg
 }
+if ($LASTEXITCODE) { throw "Sysmon exited with $LASTEXITCODE" }
 
 # 2. Wazuh agent log sources: Sysmon, Defender, live IIS logs and the replay file.
 #    Rerunning replaces the block added by an earlier run.
@@ -34,7 +53,7 @@ Add-Content -Path $conf -Encoding UTF8 -Value @"
     <log_format>eventchannel</log_format>
   </localfile>
   <localfile>
-    <location>C:\inetpub\logs\LogFiles\W3SVC1\u_ex*.log</location>
+    <location>C:\inetpub\logs\LogFiles\W3SVC$SiteId\u_ex*.log</location>
     <log_format>iis</log_format>
   </localfile>
   <localfile>
@@ -66,9 +85,8 @@ $new | Select-String 'Connected to the server|u_ex' | ForEach-Object { $_.Line }
 
 # 3. Emulation page, reachable only from localhost, and a writable aspnet_client
 #    folder so the inert marker file can be dropped by the app pool identity.
-$web = 'C:\inetpub\wwwroot'
-New-Item -ItemType Directory -Force "$web\lab", "$web\aspnet_client" | Out-Null
-Copy-Item (Join-Path $LabDir 'emulate.aspx') "$web\lab\emulate.aspx" -Force
-icacls "$web\aspnet_client" /grant 'IIS_IUSRS:(OI)(CI)M' | Out-Null
+New-Item -ItemType Directory -Force "$WebRoot\lab", "$WebRoot\aspnet_client" | Out-Null
+Copy-Item (Join-Path $LabDir 'emulate.aspx') "$WebRoot\lab\emulate.aspx" -Force
+icacls "$WebRoot\aspnet_client" /grant 'IIS_IUSRS:(OI)(CI)M' | Out-Null
 
-Get-Service Sysmon64, WazuhSvc, W3SVC | Format-Table Name, Status -AutoSize
+Get-Service Sysmon64, Sysmon, WazuhSvc, W3SVC -ErrorAction SilentlyContinue | Format-Table Name, Status -AutoSize

@@ -10,10 +10,6 @@ Parameters:
     Type: String
     Description: Your public IP as a /32. Only this address reaches the Wazuh dashboard.
     AllowedPattern: ^\d{1,3}(\.\d{1,3}){3}/32$
-  WazuhVersion:
-    Type: String
-    Default: 4.14.11
-    Description: Agent package version. Must not be newer than the manager.
   InstanceType:
     Type: String
     Default: m7i-flex.large
@@ -132,29 +128,15 @@ Resources:
         - DeviceName: /dev/sda1
           Ebs: { VolumeSize: 40, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }
       Tags: [{ Key: Name, Value: nemesiis-lab-endpoint }]
-      UserData:
-        Fn::Base64: !Sub |
-          <powershell>
-          # IIS with ASP.NET 4.8, Sysmon and the Wazuh agent. Lab content
-          # (Sysmon config, agent log sources, emulation page) is applied
-          # afterwards by lab/windows/setup-endpoint.ps1 so each step is visible.
-          $ErrorActionPreference = 'Stop'
-          $ProgressPreference = 'SilentlyContinue'
-          Start-Transcript -Path C:\nemesiis-lab-setup.log
-          New-Item -ItemType Directory -Force C:\nemesiis-lab | Out-Null
-          Install-WindowsFeature Web-Server, Web-Asp-Net45, Web-Http-Logging
-          Invoke-WebRequest https://download.sysinternals.com/files/Sysmon.zip -OutFile C:\nemesiis-lab\Sysmon.zip
-          Expand-Archive C:\nemesiis-lab\Sysmon.zip -DestinationPath C:\nemesiis-lab\sysmon -Force
-          $msi = "C:\nemesiis-lab\wazuh-agent.msi"
-          Invoke-WebRequest "https://packages.wazuh.com/4.x/windows/wazuh-agent-${WazuhVersion}-1.msi" -OutFile $msi
-          Start-Process msiexec.exe -Wait -ArgumentList "/i $msi /q WAZUH_MANAGER=${Manager.PrivateIp} WAZUH_AGENT_NAME=iis-lab01"
-          New-Item -ItemType File C:\nemesiis-lab\base-ready | Out-Null
-          Stop-Transcript
-          </powershell>
+      # No bootstrap here: lab.sh endpoint sets the server up with the same
+      # scripts (lab/windows/install-prereqs.ps1, setup-endpoint.ps1) that you
+      # would run on your own Windows machine.
 
 Outputs:
   ManagerId:
     Value: !Ref Manager
+  ManagerPrivateIp:
+    Value: !GetAtt Manager.PrivateIp
   EndpointId:
     Value: !Ref Endpoint
   DashboardUrl:

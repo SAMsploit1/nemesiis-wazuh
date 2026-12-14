@@ -13,7 +13,7 @@ running the docs/LAB.md commands in order with no pauses or manual fixes.
   lab.sh rules     ok        lab.sh replay    32/32    lab.sh endpoint  ok
   lab.sh emulate   ok        lab.sh alerts    run immediately after emulate
 
-Two clean-room runs were needed. Run 1 showed that emulation could start before
+Four clean-room runs were made. Run 1 showed that emulation could start before
 the restarted agent was reading logs, losing the live IIS lines. Run 2 showed
 that a fresh agent has never been started (no ossec.log). setup-endpoint.ps1 now
 creates the IIS log first and waits for the agent to connect. Run 2 was then
@@ -77,6 +77,39 @@ PASS Correlation: exploit request then w3wp download cradle: rule=(114295, 15) e
 
 -- Live negative controls: normal requests to / and /iisstart.htm, and the first-request
    C# compile of emulate.aspx (w3wp.exe -> csc.exe), raised no NemesIIS alert.
+
+-- Clean-room run 4, 2026-12-14 (portable scripts, bare Windows Server 2022 endpoint):
+   The endpoint started with nothing installed. lab.sh endpoint copied the checkout's
+   lab\windows and tests\fixtures to it and ran install-prereqs.ps1, then
+   setup-endpoint.ps1, exactly as docs/LAB.md section 7 does by hand.
+   up 3 min, wait 7.5 min, replay 32/32, endpoint 2.5 min (IIS, Sysmon and agent
+   installed, agent connected), emulate ok (cradle answered 200 this time: Defender
+   detected it without blocking process creation). tests/alerts.py, last 15 minutes:
+   62123   L12  x1   iis-lab01        Windows Defender: Antimalware platform detected Severe potentially unwanted software (Unknown)
+   114271  L12  x1   iis-lab01        NemesIIS exploit request: web path reaches WinSxS aspnet_webadmin from 203.0.113.7
+   114272  L12  x1   iis-lab01        NemesIIS exploit request: .NET code fragments in the URL path from 203.0.113.7
+   114273  L10  x2   iis-lab01        NemesIIS exploit request: cookieless token with typographic quotes or line separators from 203.
+   114274  L10  x1   iis-lab01        NemesIIS scanner probe from ::1
+   114276  L8   x1   iis-lab01        NemesIIS command-output read-back pattern (o_xxxxxx.txt) from ::1
+   114277  L14  x1   iis-lab01        NemesIIS exploitation: 203.0.113.7 sent an exploit request then read back command output
+   114281  L15  x1   iis-lab01        NemesIIS post-exploitation command markers in C:\\Windows\\System32\\cmd.exe
+   114290  L12  x1   iis-lab01        Server-side script written to a web folder by C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\p
+   114291  L14  x1   iis-lab01        NemesIIS web shell name created: C:\\inetpub\\wwwroot\\aspnet_client\\_vti_1ab2c3.aspx
+   114292  L11  x1   iis-lab01        NemesIIS command-output file created: C:\\Windows\\Temp\\o_lab001.txt
+   114295  L15  x1   iis-lab01        NemesIIS exploitation: exploit request seen, then w3wp.exe started C:\\Windows\\System32\\Windo
+   114295  L15  x1   iis-lab01        NemesIIS exploitation: exploit request seen, then w3wp.exe started C:\\Windows\\System32\\finds
+   114295  L15  x1   iis-lab01        NemesIIS exploitation: exploit request seen, then w3wp.exe started C:\\Windows\\System32\\whoam
+   11 distinct NemesIIS rule IDs in the last 15 minutes
+
+-- Rule-tree check for the 31108 lesson (wazuh-logtest -v on the run 4 manager):
+   A temporary level-8 rule 119990 with <if_sid>31100</if_sid> only, matching the URL
+   /zzorder.htm, then the same IIS line with two status codes:
+   status 200: 31100 matched, 31108 matched, its children (31168, 31169, 114271-114277,
+               31103, 31509) tried, none matched -> final rule 31108, level 0.
+               119990 was never tried.
+   status 404: 31108 did not match, then 31511, 31115, 114271-114276, 119990 matched.
+   So a request rule under 31100 alone never sees a successful request; listing
+   31100 and 31108 as parents is required. The test rule was removed afterwards.
 
 == 2. Live coverage across all runs
 

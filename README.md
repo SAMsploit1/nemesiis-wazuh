@@ -108,7 +108,7 @@ Search for `rule.groups:nemesiis` in the Wazuh dashboard. When something fires:
 - Correlation is per agent: Wazuh's `if_matched_group` look-back only joins events from the same agent unless a rule sets `<global_frequency/>`. Collect the IIS log and Sysmon on the same server's agent, as shown above.
 - Wazuh does not reuse an event that already fired a correlation of the same or higher level. If 114296 fired on an exploit request, a later read-back from that source stays at 114276 instead of escalating to 114277. The request already raised a level-15 alert.
 - The agent streams EventChannel events at once but polls log files, and IIS buffers W3C logs for up to a minute. Process events often reach the manager before the request that caused them. That is why the request–process correlation exists in both directions.
-- Endpoint protection can stop a step before Sysmon sees it. In the lab, Microsoft Defender blocked the emulator's download cradle as `Trojan:Win32/HijackIISServer.A`, so 114286 had nothing to match. Collect the Defender channel as shown above: Wazuh's stock rule 62123 then reports the block.
+- Endpoint protection can stop a step before Sysmon sees it. In some lab runs, Microsoft Defender blocked the emulator's download cradle as `Trojan:Win32/HijackIISServer.A` at process creation, so 114286 had nothing to match. Collect the Defender channel as shown above: Wazuh's stock rule 62123 then reports Defender's detection (event 1116).
 - The memory-only payload that steals the machineKey (m15.dll) starts no process. Only the request layer and later activity show it.
 
 ### Integration Testing
@@ -122,7 +122,7 @@ tests/docker-replay.sh
 # 2. On a test manager with the rules installed (copy tests/ there first)
 sudo python3 tests/replay.py --eventchannel-testmode
 
-# 3. On the AWS lab (see docs/LAB.md)
+# 3. On the optional AWS lab (see docs/LAB.md)
 lab/aws/lab.sh replay
 ```
 
@@ -130,11 +130,19 @@ lab/aws/lab.sh replay
 
 Sysmon fixtures double every backslash, because the live EventChannel decoder keeps JSON escaping and a real path field reads `C:\\Windows\\Temp`. Fixtures with single backslashes pass logtest but describe events that never occur.
 
-The [AWS lab](docs/LAB.md) also proves the live path: a Windows Server 2022 IIS endpoint with Sysmon and the Wazuh agent runs a harmless emulator that reproduces the published post-exploitation telemetry.
+The [hands-on lab](docs/LAB.md) proves the live path on any Wazuh 4.x manager and any Windows machine that runs IIS, whether a local VM or a cloud instance. Three PowerShell scripts set up the endpoint and run a harmless emulator that reproduces the published post-exploitation telemetry; `tests/alerts.py` lists what the manager raised:
+
+```powershell
+lab\windows\install-prereqs.ps1 -Manager <manager-address>   # IIS + ASP.NET 4.8, Sysmon, Wazuh agent
+lab\windows\setup-endpoint.ps1                               # Sysmon config, agent log sources, emulator page
+lab\windows\run-emulation.ps1                                # generate the telemetry
+```
+
+An optional [AWS version](docs/LAB.md#appendix-the-aws-lab) builds the same lab with one command and runs these same scripts.
 
 Recorded on Wazuh 4.14.11 ([full results](tests/results-wazuh-4.14.11.txt)):
 
-- **Reproducible:** a fresh copy of this repository on a brand-new AWS stack, following [docs/LAB.md](docs/LAB.md) step by step, gets 32/32 in logtest and 10-11 NemesIIS rules firing live right after `lab.sh emulate`, including the read-back and request-to-process correlations.
+- **Reproducible:** a fresh copy of this repository on a brand-new manager and Windows Server 2022 endpoint, following [docs/LAB.md](docs/LAB.md) step by step, gets 32/32 in logtest and 10-11 NemesIIS rules firing live right after `lab.sh emulate`, including the read-back and request-to-process correlations.
 - **Docker:** `tests/docker-replay.sh` passes 32/32 in a disposable `wazuh/wazuh-manager:4.14.11` container.
 - **Live coverage:** 15 of the 17 rules fired from real endpoint events across all runs. The other two (114282, 114285) are covered by logtest, and the results file says why each did not fire live.
 - **Live negative controls:** the first-request C# compile of the emulator (`w3wp.exe` → `csc.exe`) and normal page requests raised no NemesIIS alert.
